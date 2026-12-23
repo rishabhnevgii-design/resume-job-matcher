@@ -2,6 +2,8 @@
 
 🔗 **[Live Demo](https://rishabh-resume-matcher.streamlit.app/)**
 
+![Resume Match & Skill Gap Analyzer Screenshot](screenshot.png)
+
 A Jobscan-inspired Python + Streamlit web application that compares your resume (`.pdf`, `.docx`, or `.txt`) against any job description to surface keyword coverage, Hard vs. Soft skill gaps, highlighted matches, and live re-scan feedback.
 
 ## ✨ Features
