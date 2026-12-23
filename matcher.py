@@ -1,3 +1,4 @@
+import html
 import re
 from collections import Counter
 from sklearn.feature_extraction.text import TfidfVectorizer
@@ -13,14 +14,22 @@ STOP_WORDS = {
     "knowledge", "good", "plus", "years", "year", "candidate", "responsibilities",
 }
 
-TECH_SKILLS = {
+HARD_SKILLS = {
     "python", "java", "c++", "c#", "javascript", "typescript", "html", "css",
     "sql", "mysql", "postgresql", "mongodb", "sqlite", "git", "github",
     "docker", "kubernetes", "aws", "azure", "gcp", "linux", "streamlit",
     "flask", "django", "fastapi", "react", "node", "pandas", "numpy",
     "scikit-learn", "tensorflow", "pytorch", "matplotlib", "plotly", "power bi",
     "tableau", "excel", "rest api", "apis", "json", "oop", "data structures",
-    "algorithms", "machine learning", "deep learning", "nlp", "agile",
+    "algorithms", "machine learning", "deep learning", "nlp", "unit testing",
+    "ci/cd", "version control", "web scraping", "data visualization",
+}
+
+SOFT_SKILLS = {
+    "communication", "teamwork", "collaboration", "leadership", "problem solving",
+    "problem-solving", "time management", "adaptability", "critical thinking",
+    "analytical", "attention to detail", "agile", "mentoring", "presentation",
+    "ownership", "creativity", "self-motivated", "interpersonal",
 }
 
 
@@ -35,15 +44,39 @@ def clean_words(text: str) -> list[str]:
     return cleaned
 
 
-def extract_tech_skills(text: str) -> set[str]:
-    """Detect known technical skills (including multi-word skills)."""
-    lower = text.lower()
-    found = set()
-    for skill in TECH_SKILLS:
-        pattern = rf"(?<!\w){re.escape(skill)}(?!\w)"
-        if re.search(pattern, lower):
-            found.add(skill)
-    return found
+def count_skill_occurrences(text: str, skill: str) -> int:
+    """Count occurrences of a single-word or multi-word skill."""
+    pattern = rf"(?<!\w){re.escape(skill)}(?!\w)"
+    return len(re.findall(pattern, text.lower()))
+
+
+def build_skill_matrix(resume_text: str, job_text: str, skill_bank: set[str]) -> tuple[list[dict], list[str], list[str]]:
+    """Build a Jobscan-style comparison matrix for skills mentioned in the job post."""
+    rows = []
+    matched = []
+    missing = []
+
+    for skill in sorted(skill_bank):
+        job_count = count_skill_occurrences(job_text, skill)
+        if job_count > 0:
+            res_count = count_skill_occurrences(resume_text, skill)
+            status = "✅ Matched" if res_count > 0 else "❌ Missing"
+            rows.append(
+                {
+                    "Skill": skill.upper() if skill in {"sql", "aws", "gcp", "oop", "nlp", "css", "html", "apis", "ci/cd"} else skill.title(),
+                    "Your Resume": res_count,
+                    "Job Post": job_count,
+                    "Status": status,
+                }
+            )
+            if res_count > 0:
+                matched.append(skill)
+            else:
+                missing.append(skill)
+
+    # Sort missing skills first, then by highest demand in the job post
+    rows.sort(key=lambda r: (r["Your Resume"] > 0, -r["Job Post"], r["Skill"]))
+    return rows, matched, missing
 
 
 def compute_tfidf_similarity(resume_text: str, job_text: str) -> int:
@@ -57,59 +90,90 @@ def compute_tfidf_similarity(resume_text: str, job_text: str) -> int:
         return 0
 
 
+def highlight_job_text(job_text: str, matched: set[str], missing: set[str]) -> str:
+    """Return HTML with matched words in green and missing keywords in red."""
+    parts = re.split(r"([a-zA-Z0-9+#.-]+)", job_text)
+    rendered = []
+
+    for part in parts:
+        token = part.lower().strip(".-")
+        escaped = html.escape(part)
+        if token and token in matched:
+            rendered.append(
+                f'<span style="background:#DCFCE7;color:#166534;padding:1px 5px;border-radius:4px;font-weight:600;">{escaped}</span>'
+            )
+        elif token and token in missing:
+            rendered.append(
+                f'<span style="background:#FEE2E2;color:#991B1B;padding:1px 5px;border-radius:4px;font-weight:600;">{escaped}</span>'
+            )
+        else:
+            rendered.append(escaped.replace("\n", "<br>"))
+
+    return "".join(rendered)
+
+
 def generate_suggestions(
     resume_text: str,
     missing: list[str],
-    tech_missing: list[str],
+    hard_missing: list[str],
+    soft_missing: list[str],
     tfidf_score: int,
 ) -> list[str]:
-    """Generate actionable resume improvement suggestions based on the analysis."""
+    """Generate actionable resume improvement suggestions."""
     suggestions = []
     word_count = len(resume_text.split())
 
-    if tech_missing:
-        top_tech = ", ".join(tech_missing[:5])
+    if hard_missing:
+        top_hard = ", ".join(hard_missing[:5])
         suggestions.append(
-            f"**Bridge technical skill gaps:** The job lists `{top_tech}`. If you have used any of these, highlight them clearly in your **Skills** and **Projects** sections."
+            f"**Close hard-skill gaps:** The job post emphasizes `{top_hard}`. If you have experience with any of these, add them explicitly to your **Skills** and **Projects**."
+        )
+
+    if soft_missing:
+        top_soft = ", ".join(soft_missing[:4])
+        suggestions.append(
+            f"**Reflect soft skills:** Consider demonstrating `{top_soft}` through your project or teamwork bullet points."
         )
 
     if missing:
         top_terms = ", ".join(missing[:5])
         suggestions.append(
-            f"**Incorporate role keywords:** Consider naturally weaving high-priority job terms (`{top_terms}`) into your project bullet points."
+            f"**Weave in top role keywords:** High-frequency job terms missing from your resume include `{top_terms}`."
         )
 
-    # Check for measurable achievements (numbers, percentages, counts)
-    metrics_found = re.findall(r"\b\d+%|\b\d+\+|\b\d+\s*(?:users|projects|apis|hours|days|ms|x)\b", resume_text.lower())
+    metrics_found = re.findall(
+        r"\b\d+%|\b\d+\+|\b\d+\s*(?:users|projects|apis|hours|days|ms|x|rows|clients)\b",
+        resume_text.lower(),
+    )
     if len(metrics_found) < 2:
         suggestions.append(
-            "**Quantify your impact:** Add numbers to your bullet points (e.g., *'Reduced load time by 30%'*, *'Built 3 REST APIs'*, or *'Analyzed 5,000+ rows'*)."
+            "**Quantify your achievements:** Add measurable numbers (e.g., *'Improved speed by 30%'*, *'Built 3 REST APIs'*, or *'Tested 50+ cases'*)."
         )
 
     if word_count < 250:
         suggestions.append(
-            f"**Expand project details:** Your resume is fairly short ({word_count} words). Add 2–3 descriptive bullet points per project explaining what you built and the tools used."
+            f"**Add more project depth:** At {word_count} words, your resume is brief. Aim for 2–3 impact-driven bullets per project."
         )
     elif word_count > 850:
         suggestions.append(
-            f"**Trim for readability:** Your resume is {word_count} words. For student/internship roles, aiming for a focused 1-page resume (350–700 words) works best."
+            f"**Tighten for 1-page clarity:** At {word_count} words, trimming older or repetitive details will improve readability."
         )
 
     if tfidf_score < 30:
         suggestions.append(
-            "**Align phrasing with the job post:** Your TF-IDF similarity is low—try describing your experience using terminology closer to the job description."
+            "**Mirror job terminology:** Your TF-IDF similarity is low—try phrasing your experience using wording closer to the job description."
         )
 
     if not suggestions:
         suggestions.append(
-            "**Strong alignment!** Your resume already covers the key terms and structure well. Proofread carefully for formatting and clarity before applying."
+            "**Strong alignment!** Your resume already covers the key hard/soft skills and structure well."
         )
 
     return suggestions
 
 
 def analyze_match(resume_text: str, job_text: str) -> dict:
-    """Run keyword coverage, tech-skill gap, TF-IDF similarity, and suggestions."""
+    """Run full Jobscan-inspired keyword, hard/soft skill, and TF-IDF analysis."""
     resume_counts = Counter(clean_words(resume_text))
     job_counts = Counter(clean_words(job_text))
 
@@ -120,9 +184,14 @@ def analyze_match(resume_text: str, job_text: str) -> dict:
             "tfidf_score": 0,
             "matched": [],
             "missing": [],
-            "tech_matched": [],
-            "tech_missing": [],
+            "hard_matrix": [],
+            "soft_matrix": [],
+            "hard_matched": [],
+            "hard_missing": [],
+            "soft_matched": [],
+            "soft_missing": [],
             "top_comparison": [],
+            "highlighted_job_html": html.escape(job_text),
             "suggestions": [],
         }
 
@@ -138,13 +207,10 @@ def analyze_match(resume_text: str, job_text: str) -> dict:
 
     keyword_score = round((len(matched) / len(job_words)) * 100)
     tfidf_score = compute_tfidf_similarity(resume_text, job_text)
-    # Custom weighted score: 65% direct keyword coverage + 35% TF-IDF cosine similarity
     overall_score = min(100, round(0.65 * keyword_score + 0.35 * tfidf_score))
 
-    resume_tech = extract_tech_skills(resume_text)
-    job_tech = extract_tech_skills(job_text)
-    tech_matched = sorted(resume_tech & job_tech)
-    tech_missing = sorted(job_tech - resume_tech)
+    hard_matrix, hard_matched, hard_missing = build_skill_matrix(resume_text, job_text, HARD_SKILLS)
+    soft_matrix, soft_matched, soft_missing = build_skill_matrix(resume_text, job_text, SOFT_SKILLS)
 
     top_terms = [word for word, _ in job_counts.most_common(10)]
     top_comparison = [
@@ -156,7 +222,8 @@ def analyze_match(resume_text: str, job_text: str) -> dict:
         for word in top_terms
     ]
 
-    suggestions = generate_suggestions(resume_text, missing, tech_missing, tfidf_score)
+    highlighted_job_html = highlight_job_text(job_text, set(matched), set(missing[:25]))
+    suggestions = generate_suggestions(resume_text, missing, hard_missing, soft_missing, tfidf_score)
 
     return {
         "overall_score": overall_score,
@@ -164,8 +231,13 @@ def analyze_match(resume_text: str, job_text: str) -> dict:
         "tfidf_score": tfidf_score,
         "matched": matched,
         "missing": missing[:20],
-        "tech_matched": tech_matched,
-        "tech_missing": tech_missing,
+        "hard_matrix": hard_matrix,
+        "soft_matrix": soft_matrix,
+        "hard_matched": hard_matched,
+        "hard_missing": hard_missing,
+        "soft_matched": soft_matched,
+        "soft_missing": soft_missing,
         "top_comparison": top_comparison,
+        "highlighted_job_html": highlighted_job_html,
         "suggestions": suggestions,
     }
